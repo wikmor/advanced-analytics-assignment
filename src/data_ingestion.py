@@ -4,7 +4,9 @@ from typing import Optional
 import pandas as pd
 
 
-DATA_DIR = Path("data")
+SRC_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SRC_DIR.parent
+DATA_DIR = REPO_ROOT / "data"
 
 
 def _read_csv(filename: str, data_dir: Path = DATA_DIR, parse_dates: Optional[list] = None) -> pd.DataFrame:

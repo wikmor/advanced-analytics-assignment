@@ -15,3 +15,6 @@ __pycache__/
 
 # Streamlit cache
 .streamlit/
+
+# Data files
+data/*.parquet

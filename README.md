@@ -1,6 +1,10 @@
 # Advanced Analytics Assignment
 
-## Data Model
+## Data Models
+
+### Source Data Model (OLTP)
+This is a simplified representation of the source transactional data model.
+
 ```mermaid
 erDiagram
 
@@ -67,6 +71,100 @@ erDiagram
     SKUS ||--o{ INVENTORY_SNAPSHOTS : inventory
     SKUS ||--o{ DEPLOYMENTS : deployments
     SKUS ||--o{ RMA_RETURNS : rma
+```
+
+### Analytic Data Model (OLAP)
+This is a simplified star schema representation of the analytic data model.
+
+> **Note:**
+> `DIM_CALENDAR` below is **conceptual**, it illustrates how dates from fact tables
+> map to a standard dimensional-modeling structure.
+> In the actual implementation we engineer calendar features directly in Python
+> (year, month, day of week, weekend flag, etc.) instead of maintaining a physical calendar table.
+
+```mermaid
+erDiagram
+
+    FACT_SHIPMENT {
+        string shipment_id PK
+        string po_id
+        string sku_id
+        string supplier_id
+        string dest_site_id
+        int ship_qty
+        date ship_date
+        date eta_date
+        date actual_delivery_date
+        int planned_transit_days
+        int transit_time_days
+        int delay_days
+        bool delayed_flag
+        bool invalid_transit_flag
+        bool invalid_planned_transit_flag
+    }
+
+    FACT_PURCHASE_ORDER {
+        string po_id PK
+        string supplier_id
+        string sku_id
+        date order_date
+        date promised_date
+        int order_qty
+        int total_shipped_qty
+        int promised_lead_time_days
+        int actual_lead_time_days
+        int lead_time_delta_days
+        bool po_fully_delivered_flag
+        bool po_late_flag
+    }
+
+    DIM_SUPPLIER {
+        string supplier_id PK
+        string region
+        string country
+        float on_time_performance
+        bool iso_certified
+    }
+
+    DIM_SKU {
+        string sku_id PK
+        string vendor
+        string category
+        string technology
+        float unit_weight_kg
+        float unit_volume_m3
+        float std_cost_usd
+        int supplier_nominal_lead_time_days
+    }
+
+    DIM_SITE {
+        string site_id PK
+        string region
+        string country
+        string site_type
+        string operator
+        float latitude
+        float longitude
+    }
+
+    DIM_CALENDAR {
+        date date PK
+        int year
+        int month
+        int day
+        int day_of_week
+        bool is_weekend
+    }
+
+    FACT_SHIPMENT ||--o{ DIM_SUPPLIER : supplier
+    FACT_SHIPMENT ||--o{ DIM_SKU : sku
+    FACT_SHIPMENT ||--o{ DIM_SITE : destination_site
+
+    FACT_PURCHASE_ORDER ||--o{ DIM_SUPPLIER : supplier
+    FACT_PURCHASE_ORDER ||--o{ DIM_SKU : sku
+
+    FACT_SHIPMENT }o--|| DIM_CALENDAR : ship_date_key
+    FACT_PURCHASE_ORDER }o--|| DIM_CALENDAR : order_date_key
 ```
 
 ## Environment Setup

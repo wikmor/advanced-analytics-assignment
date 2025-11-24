@@ -3,7 +3,7 @@
 ## Data Models
 
 ### Source Data Model (OLTP)
-This is a simplified representation of the source transactional data model.
+This represents the complete structure of the source transactional data model.
 
 ```mermaid
 erDiagram
@@ -12,52 +12,91 @@ erDiagram
         string po_id PK
         string supplier_id FK
         string sku_id FK
+        int order_qty
+        float unit_price_usd
         date order_date
         date promised_date
+        string region
+        string country
+        string status
     }
 
     SHIPMENTS {
         string shipment_id PK
         string po_id FK
+        int ship_qty
+        string mode
+        string incoterm
+        string origin_country
         string dest_site_id FK
         date ship_date
         date eta_date
+        string status
     }
 
     TRANSIT_EVENTS {
         string shipment_id FK
-        date event_ts
+        datetime event_ts
+        string location_type
         string event_status
     }
 
     SUPPLIERS {
         string supplier_id PK
+        string region
+        string country
+        string primary_vendor
+        float on_time_performance
+        bool iso_certified
     }
 
     SKUS {
         string sku_id PK
+        string vendor
+        string category
+        string technology
+        float unit_weight_kg
+        float unit_volume_m3
+        float std_cost_usd
+        int supplier_nominal_lead_time_days
     }
 
     SITES {
         string site_id PK
+        string region
+        string country
+        string site_type
+        string operator
+        float latitude
+        float longitude
     }
 
     INVENTORY_SNAPSHOTS {
         string site_id FK
         string sku_id FK
         date snapshot_date
+        int on_hand_qty
+        int allocated_qty
+        int in_transit_qty
     }
 
     DEPLOYMENTS {
+        string project_id PK
         string site_id FK
+        string operator
         string sku_id FK
+        string phase
+        date planned_date
         date actual_date
     }
 
     RMA_RETURNS {
-        string site_id FK
+        string rma_id PK
         string sku_id FK
+        string site_id FK
+        string reason_code
         date rma_date
+        bool under_warranty
     }
 
     SUPPLIERS ||--o{ PURCHASE_ORDERS : supplies

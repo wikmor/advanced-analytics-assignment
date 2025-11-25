@@ -21,6 +21,7 @@ data/*.parquet
 
 # Model files
 models/*.pkl
+notebooks/catboost_info/
 
 # Outputs
 outputs/*

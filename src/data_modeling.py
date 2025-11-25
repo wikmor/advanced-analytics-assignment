@@ -1,13 +1,366 @@
 import pandas as pd
+import numpy as np
 
-from .data_ingestion import (
-    load_purchase_orders,
-    load_shipments,
-    load_transit_events,
-    load_sites,
-    load_rma_returns,
-)
+from .data_ingestion import load_all
 
+
+# ============================================================================
+# WARRANTY RETURN PREDICTION - Star Schema & Feature Engineering
+# ============================================================================
+
+def build_dim_sku() -> pd.DataFrame:
+    """
+    Build SKU dimension with product attributes.
+
+    Returns:
+        DataFrame: dim_sku with comprehensive SKU metadata
+    """
+    dfs = load_all()  # TODO: use load_skus directly?
+    skus = dfs['skus'].copy()
+
+    # Add product categorization flags
+    skus['is_5g'] = skus['technology'].str.contains('5G', case=False, na=False)
+    skus['is_ran'] = skus['category'] == 'RAN'
+    skus['is_core'] = skus['category'] == 'Core'
+
+    # Cost categories
+    skus['cost_category'] = pd.cut(
+        skus['std_cost_usd'],
+        bins=[0, 500, 1000, 2000, np.inf],
+        labels=['Low', 'Medium', 'High', 'Premium']
+    )
+
+    # Physical product ratios TODO: skus['unit_weight_kg'] = skus['unit_weight_kg'].replace(0, np.nan)?
+    skus['cost_weight_ratio'] = skus['std_cost_usd'] / (skus['unit_weight_kg'] + 0.1)
+    skus['cost_volume_ratio'] = skus['std_cost_usd'] / (skus['unit_volume_m3'] + 0.01)
+    skus['weight_volume_density'] = skus['unit_weight_kg'] / (skus['unit_volume_m3'] + 0.01)
+
+    return skus
+
+
+def build_dim_site() -> pd.DataFrame:
+    """
+    Build site dimension with location attributes.
+
+    Returns:
+        DataFrame: dim_site with site metadata
+    """
+    dfs = load_all()
+    sites = dfs['sites'].copy()
+
+    # Add site categorization flags
+    sites['is_urban'] = sites['site_type'].isin(['Data Center', 'Integration Center'])
+    sites['is_remote'] = sites['site_type'] == 'Cell Site'
+
+    return sites
+
+
+def build_dim_vendor() -> pd.DataFrame:
+    """
+    Build vendor dimension from SKU vendor information.
+
+    Returns:
+        DataFrame: dim_vendor with vendor metadata
+    """
+    dfs = load_all()
+    skus = dfs['skus']
+
+    vendor_dim = skus.groupby('vendor').agg({
+        'sku_id': 'count',
+        'std_cost_usd': ['mean', 'min', 'max']
+    }).reset_index()
+
+    vendor_dim.columns = ['vendor', 'total_skus', 'avg_cost', 'min_cost', 'max_cost']
+    vendor_dim['vendor_tier'] = pd.cut(
+        vendor_dim['total_skus'],
+        bins=[0, 10, 50, np.inf],
+        labels=['Small', 'Medium', 'Large']
+    )
+
+    return vendor_dim
+
+
+def build_sku_historical_features(rma_returns: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build SKU-level historical warranty features.
+
+    Args:
+        rma_returns: RMA returns dataframe with warranty status
+
+    Returns:
+        DataFrame: SKU historical features
+    """
+    rma_returns['rma_date'] = pd.to_datetime(rma_returns['rma_date'])
+
+    sku_history = rma_returns.groupby('sku_id').agg({
+        'under_warranty': ['mean', 'sum', 'count'],
+        'rma_date': ['min', 'max']
+    }).reset_index()
+
+    sku_history.columns = ['sku_id', 'sku_warranty_rate', 'sku_warranty_count',
+                           'sku_total_rmas', 'sku_first_rma', 'sku_last_rma']
+
+    # Calculate RMA span and frequency
+    sku_history['sku_rma_span_days'] = (
+        sku_history['sku_last_rma'] - sku_history['sku_first_rma']
+    ).dt.days
+
+    sku_history['sku_rma_frequency'] = (
+        sku_history['sku_total_rmas'] / (sku_history['sku_rma_span_days'] + 1)
+    )
+
+    # RMA velocity (returns per month)
+    sku_history['sku_rma_velocity'] = (
+        sku_history['sku_total_rmas'] /
+        ((sku_history['sku_rma_span_days'] + 1) / 30)
+    )
+
+    return sku_history.drop(['sku_first_rma', 'sku_last_rma'], axis=1)
+
+
+def build_site_historical_features(rma_returns: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build site-level historical warranty features.
+
+    Args:
+        rma_returns: RMA returns dataframe
+
+    Returns:
+        DataFrame: Site historical features
+    """
+    site_history = rma_returns.groupby('site_id').agg({
+        'under_warranty': ['mean', 'sum', 'count']
+    }).reset_index()
+
+    site_history.columns = ['site_id', 'site_warranty_rate',
+                            'site_warranty_count', 'site_total_rmas']
+
+    # Site risk categories
+    site_history['site_risk_level'] = pd.cut(
+        site_history['site_warranty_rate'],
+        bins=[0, 0.5, 0.7, 1.0],
+        labels=['Low', 'Medium', 'High']
+    )
+
+    return site_history
+
+
+def build_reason_features(rma_returns: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build failure reason aggregated features.
+
+    Args:
+        rma_returns: RMA returns dataframe
+
+    Returns:
+        DataFrame: Reason code features
+    """
+    reason_features = rma_returns.groupby('reason_code').agg({
+        'under_warranty': ['mean', 'count']
+    }).reset_index()
+
+    reason_features.columns = ['reason_code', 'reason_warranty_rate', 'reason_count']
+
+    # Reason severity
+    reason_features['reason_severity'] = pd.cut(
+        reason_features['reason_warranty_rate'],
+        bins=[0, 0.5, 0.75, 1.0],
+        labels=['Minor', 'Moderate', 'Critical']
+    )
+
+    return reason_features
+
+
+def build_vendor_category_features(rma_returns: pd.DataFrame, skus: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Build vendor, category, and technology aggregated features.
+
+    Args:
+        rma_returns: RMA returns dataframe
+        skus: SKUs dataframe
+
+    Returns:
+        tuple of (vendor_features, category_features, technology_features)
+    """
+    # Merge to get vendor/category/technology
+    rma_with_sku = rma_returns.merge(
+        skus[['sku_id', 'vendor', 'category', 'technology']],
+        on='sku_id',
+        how='left'
+    )
+
+    # Vendor features
+    vendor_features = rma_with_sku.groupby('vendor').agg({
+        'under_warranty': ['mean', 'count']
+    }).reset_index()
+    vendor_features.columns = ['vendor', 'vendor_warranty_rate', 'vendor_rma_count']
+
+    # Category features
+    category_features = rma_with_sku.groupby('category').agg({
+        'under_warranty': ['mean', 'count']
+    }).reset_index()
+    category_features.columns = ['category', 'category_warranty_rate', 'category_rma_count']
+
+    # Technology features
+    technology_features = rma_with_sku.groupby('technology').agg({
+        'under_warranty': ['mean', 'count']
+    }).reset_index()
+    technology_features.columns = ['technology', 'technology_warranty_rate', 'technology_rma_count']
+
+    return vendor_features, category_features, technology_features
+
+
+def build_fact_warranty_return() -> pd.DataFrame:
+    """
+    Build fact table for warranty returns with all features.
+
+    This is the star schema fact table connecting all dimensions
+    and containing measures for warranty prediction.
+
+    Returns:
+        DataFrame: fact_warranty_return with all features for modeling
+    """
+
+    dfs = load_all()
+    rma_returns = dfs['rma_returns'].copy()
+
+    rma_returns['rma_date'] = pd.to_datetime(rma_returns['rma_date'])  # TODO: useless?
+
+    dim_sku = build_dim_sku()
+    dim_site = build_dim_site()
+    dim_vendor = build_dim_vendor()
+
+    sku_history = build_sku_historical_features(rma_returns)
+    site_history = build_site_historical_features(rma_returns)
+    reason_features = build_reason_features(rma_returns)
+    vendor_features, category_features, technology_features = build_vendor_category_features(
+        rma_returns, dim_sku
+    )
+
+    fact = rma_returns.copy()
+
+    # Join dimensions
+    fact = fact.merge(dim_sku, on='sku_id', how='left', suffixes=('', '_sku'))
+    fact = fact.merge(dim_site, on='site_id', how='left', suffixes=('', '_site'))
+    fact = fact.merge(dim_vendor, on='vendor', how='left', suffixes=('', '_vendor'))
+
+    # Join historical features
+    fact = fact.merge(sku_history, on='sku_id', how='left')
+    fact = fact.merge(site_history, on='site_id', how='left')
+    fact = fact.merge(reason_features, on='reason_code', how='left')
+    fact = fact.merge(vendor_features, on='vendor', how='left')
+    fact = fact.merge(category_features, on='category', how='left')
+    fact = fact.merge(technology_features, on='technology', how='left')
+
+    # Add temporal features (date dimension)
+    fact['rma_year'] = fact['rma_date'].dt.year
+    fact['rma_month'] = fact['rma_date'].dt.month
+    fact['rma_quarter'] = fact['rma_date'].dt.quarter
+    fact['rma_day_of_week'] = fact['rma_date'].dt.dayofweek
+    fact['rma_day_of_year'] = fact['rma_date'].dt.dayofyear
+    fact['rma_week_of_year'] = fact['rma_date'].dt.isocalendar().week
+
+    # Add interaction features
+    fact['vendor_category_risk'] = fact['vendor_warranty_rate'] * fact['category_warranty_rate']
+    fact['vendor_technology_risk'] = fact['vendor_warranty_rate'] * fact['technology_warranty_rate']
+    fact['sku_site_risk'] = fact['sku_warranty_rate'] * fact['site_warranty_rate']
+
+    return fact
+
+
+def get_modeling_features() -> list:
+    """
+    Get the list of features to use for warranty prediction modeling.
+
+    Returns:
+        list: Feature column names for modeling
+    """
+    return [
+        # SKU characteristics
+        'vendor', 'category', 'technology',
+        'unit_weight_kg', 'unit_volume_m3', 'std_cost_usd',
+        'supplier_nominal_lead_time_days',
+        'cost_weight_ratio', 'cost_volume_ratio', 'weight_volume_density',
+        'is_5g', 'is_ran', 'is_core',
+
+        # Site characteristics
+        'region', 'country', 'site_type',
+        'is_urban', 'is_remote',
+
+        # RMA characteristics
+        'reason_code',
+
+        # SKU historical features
+        'sku_warranty_rate', 'sku_total_rmas', 'sku_rma_span_days',
+        'sku_rma_frequency', 'sku_rma_velocity',
+
+        # Site historical features
+        'site_warranty_rate', 'site_total_rmas',
+
+        # Aggregated statistics
+        'vendor_warranty_rate', 'vendor_rma_count',
+        'category_warranty_rate', 'category_rma_count',
+        'technology_warranty_rate', 'technology_rma_count',
+        'reason_warranty_rate', 'reason_count',
+
+        # Temporal features
+        'rma_year', 'rma_month', 'rma_quarter',
+        'rma_day_of_week', 'rma_day_of_year', 'rma_week_of_year',
+
+        # Interaction features
+        'vendor_category_risk', 'vendor_technology_risk', 'sku_site_risk'
+    ]
+
+
+def prepare_for_modeling(fact_table: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """
+    Prepare fact table for modeling by selecting features and handling missing values.
+
+    Args:
+        fact_table: Fact table from build_fact_warranty_return()
+
+    Returns:
+        tuple of (prepared_dataframe, target_column_name)
+    """
+    feature_cols = get_modeling_features()
+    target_col = 'under_warranty'
+
+    df_model = fact_table[feature_cols + [target_col]].copy()
+
+    fill_values = {
+        'unit_weight_kg': df_model['unit_weight_kg'].median(),
+        'unit_volume_m3': df_model['unit_volume_m3'].median(),
+        'std_cost_usd': df_model['std_cost_usd'].median(),
+        'supplier_nominal_lead_time_days': df_model['supplier_nominal_lead_time_days'].median(),
+        'cost_weight_ratio': df_model['cost_weight_ratio'].median(),
+        'cost_volume_ratio': df_model['cost_volume_ratio'].median(),
+        'weight_volume_density': df_model['weight_volume_density'].median(),
+        'site_type': 'Unknown',
+        'sku_warranty_rate': 0.5,  # neutral prior
+        'sku_total_rmas': 1,
+        'sku_rma_span_days': 0,
+        'sku_rma_frequency': 0,
+        'sku_rma_velocity': 0,
+        'site_warranty_rate': df_model['site_warranty_rate'].mean(),
+        'site_total_rmas': df_model['site_total_rmas'].median(),
+        'vendor_category_risk': df_model['vendor_category_risk'].median(),
+        'vendor_technology_risk': df_model['vendor_technology_risk'].median(),
+        'sku_site_risk': df_model['sku_site_risk'].median(),
+        'is_5g': False,
+        'is_ran': False,
+        'is_core': False,
+        'is_urban': False,
+        'is_remote': False
+    }
+
+    df_model = df_model.fillna(fill_values)
+
+    return df_model, target_col
+
+
+# ============================================================================
+# RMA SPIKE DETECTION - TODO
+# ============================================================================
 
 def add_month_column(df_rma: pd.DataFrame) -> pd.DataFrame:
     """
@@ -59,292 +412,113 @@ def add_baseline_and_zscores(site_month: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_fact_shipment(
-    purchase_orders: pd.DataFrame,
-    shipments: pd.DataFrame,
-    transit_events: pd.DataFrame,
-    sites: pd.DataFrame,
+        shipments: pd.DataFrame,
+        transit_events: pd.DataFrame,
+        purchase_orders: pd.DataFrame,
+        suppliers: pd.DataFrame,
+        sites: pd.DataFrame,
+        skus: pd.DataFrame,
 ) -> pd.DataFrame:
-    """
-    Build fact_shipment at grain: one row per shipment_id.
 
-    Includes:
-      - shipment-level info (qty, mode, incoterm, origin, dest site)
-      - transit event summary (num events, first/last timestamps, last status)
-      - actual delivery date derived from transit_events
-      - derived metrics: planned_transit_days, transit_time_days, delay_days, delayed_flag
-      - PO context: sku_id, supplier_id
-      - destination site attributes (region, country, type, operator)
-      - data quality flags: invalid_transit_flag, invalid_planned_transit_flag
-    """
+    valid_planned_transit_mask = shipments["ship_date"] <= shipments["eta_date"]
+    shipments = shipments[valid_planned_transit_mask].copy()
 
-    events_agg = (
-        transit_events
-        .groupby("shipment_id")
-        .agg(
-            num_transit_events=("event_ts", "size"),
-            first_event_ts=("event_ts", "min"),
-            last_event_ts=("event_ts", "max"),
-        )
-        .reset_index()
-    )
-
-    last_event = (
-        transit_events
-        .sort_values("event_ts")
-        .groupby("shipment_id")
-        .tail(1)[["shipment_id", "event_status", "location_type"]]
-        .rename(
-            columns={
-                "event_status": "last_event_status",
-                "location_type": "last_event_location_type",
-            }
-        )
-    )
-
-    delivered_mask = transit_events["event_status"] == "Delivered"
     delivered = (
-        transit_events[delivered_mask]
-        .groupby("shipment_id")["event_ts"]
-        .max()
-        .rename("actual_delivery_date")
-        .reset_index()
+        transit_events[transit_events["event_status"] == "Delivered"]
+        .sort_values(["shipment_id", "event_ts"])
+        .groupby("shipment_id")
+        .tail(1)[["shipment_id", "event_ts"]]  # TODO: get first Delivered event per shipment?
+        .rename(columns={"event_ts": "delivered_ts"})
     )
 
-    fact_ship = shipments.copy()
+    df = shipments.merge(delivered, on="shipment_id", how="left").dropna(
+        subset=["delivered_ts"]
+    ).copy()
 
-    for col in ["ship_date", "eta_date"]:
-        if col in fact_ship.columns and not pd.api.types.is_datetime64_any_dtype(
-            fact_ship[col]
-        ):
-            fact_ship[col] = pd.to_datetime(fact_ship[col], errors="coerce")
+    delivered_date = df["delivered_ts"].dt.normalize()
+    
+    df["delay_days"] = (delivered_date - df["eta_date"]).dt.days
 
-    fact_ship = fact_ship.merge(events_agg, on="shipment_id", how="left")
-    fact_ship = fact_ship.merge(last_event, on="shipment_id", how="left")
-    fact_ship = fact_ship.merge(delivered, on="shipment_id", how="left")
+    df["is_delayed"] = (df["delay_days"] > 0).astype("int")
 
-    po_cols = [
-        "po_id",
-        "sku_id",
-        "supplier_id",
-        "order_date",
-        "region",
-        "country",
-    ]
-    po_cols = [c for c in po_cols if c in purchase_orders.columns]
+    df["lead_time_days"] = (df["delivered_ts"] - df["ship_date"]).dt.days
 
-    fact_ship = fact_ship.merge(
-        purchase_orders[po_cols],
-        on="po_id",
-        how="left",
-        suffixes=("", "_po"),
-    )
-
-    site_cols = [
-        "site_id",
-        "region",
-        "country",
-        "site_type",
-        "operator",
-    ]
-    site_cols = [c for c in site_cols if c in sites.columns]
-
-    sites_renamed = (
-        sites[site_cols]
-        .rename(
-            columns={
-                "site_id": "dest_site_id",
-                "region": "dest_site_region",
-                "country": "dest_site_country",
-                "site_type": "dest_site_type",
-                "operator": "dest_site_operator",
-            }
-        )
-    )
-
-    fact_ship = fact_ship.merge(
-        sites_renamed,
-        on="dest_site_id",
-        how="left",
-    )
-
-    if "ship_date" in fact_ship.columns and "eta_date" in fact_ship.columns:
-        fact_ship["planned_transit_days"] = (
-            fact_ship["eta_date"] - fact_ship["ship_date"]
-        ).dt.days
-
-        # NOTE: flag obviously broken planned transits (ETA before ship date)
-        fact_ship["invalid_planned_transit_flag"] = (
-            fact_ship["planned_transit_days"] < 0
-        )
-
-    if "ship_date" in fact_ship.columns and "actual_delivery_date" in fact_ship.columns:
-        fact_ship["transit_time_days"] = (
-            fact_ship["actual_delivery_date"] - fact_ship["ship_date"]
-        ).dt.days
-
-    # NOTE: negative values here mean early delivery (valid)
-    if "eta_date" in fact_ship.columns and "actual_delivery_date" in fact_ship.columns:
-        fact_ship["delay_days"] = (
-            fact_ship["actual_delivery_date"] - fact_ship["eta_date"]
-        ).dt.days
-
-    # NOTE: physically impossible: delivered before ship_date
-    if "actual_delivery_date" in fact_ship.columns and "ship_date" in fact_ship.columns:
-        invalid_transit_mask = (
-            fact_ship["actual_delivery_date"].notna()
-            & fact_ship["ship_date"].notna()
-            & (fact_ship["actual_delivery_date"] < fact_ship["ship_date"])
-        )
-    else:
-        invalid_transit_mask = pd.Series(False, index=fact_ship.index)
-
-    fact_ship["invalid_transit_flag"] = invalid_transit_mask
-
-    # NOTE: for invalid transits, null-out the derived metrics so they don't pollute models
-    for col in ["transit_time_days", "delay_days"]:
-        if col in fact_ship.columns:
-            fact_ship.loc[invalid_transit_mask, col] = pd.NA
-
-    fact_ship["delayed_flag"] = False
-    if "delay_days" in fact_ship.columns:
-        fact_ship.loc[
-            fact_ship["delay_days"].notna()
-            & (fact_ship["delay_days"] > 0)
-            & (~fact_ship["invalid_transit_flag"]),
-            "delayed_flag",
-        ] = True
-
-    if "num_transit_events" in fact_ship.columns:
-        fact_ship["num_transit_events"] = fact_ship["num_transit_events"].fillna(0)
-
-    return fact_ship
-
-
-def build_fact_purchase_order(
-    purchase_orders: pd.DataFrame,
-    fact_shipment: pd.DataFrame,
-) -> pd.DataFrame:
-    """
-    Build fact_purchase_order at grain: one row per po_id (+ sku_id).
-
-    Uses:
-      - purchase_orders: base PO info
-      - fact_shipment: shipment aggregates per PO
-
-    Output includes:
-      - order_qty, unit_price_usd
-      - total_shipped_qty, num_shipments
-      - first_receipt_date, last_receipt_date
-      - promised_lead_time_days, actual_lead_time_days, lead_time_delta_days
-      - po_fully_delivered_flag, po_late_flag
-      - plus original PO context (region, country, status, supplier_id, sku_id)
-    """
-
-    for col in ["order_date", "promised_date"]:
-        if col in purchase_orders.columns and not pd.api.types.is_datetime64_any_dtype(
-            purchase_orders[col]
-        ):
-            purchase_orders[col] = pd.to_datetime(purchase_orders[col], errors="coerce")
-
-    for col in ["actual_delivery_date"]:
-        if col in fact_shipment.columns and not pd.api.types.is_datetime64_any_dtype(
-            fact_shipment[col]
-        ):
-            fact_shipment[col] = pd.to_datetime(fact_shipment[col], errors="coerce")
-
-    shipment_agg = (
-        fact_shipment
-        .groupby("po_id")
-        .agg(
-            total_shipped_qty=("ship_qty", "sum"),
-            num_shipments=("shipment_id", "nunique"),
-            first_receipt_date=("actual_delivery_date", "min"),
-            last_receipt_date=("actual_delivery_date", "max"),
-            avg_delay_days=("delay_days", "mean"),
-            delay_rate=("delayed_flag", "mean"),
-        )
-        .reset_index()
-    )
-
-    fact_po = purchase_orders.copy()
-
-    fact_po = fact_po.merge(
-        shipment_agg,
+    df = df.merge(
+        purchase_orders[
+            [
+                "po_id",
+                "supplier_id",
+                "sku_id",
+                "order_qty",
+                "unit_price_usd",
+                "order_date",
+                "promised_date",
+                "region",
+                "country",
+            ]
+        ].rename(columns={"region": "po_region", "country": "po_country"}),
         on="po_id",
         how="left",
     )
 
-    if "total_shipped_qty" in fact_po.columns:
-        fact_po["total_shipped_qty"] = fact_po["total_shipped_qty"].fillna(0)
+    df["order_lead_time_days"] = (df["promised_date"] - df["order_date"]).dt.days
+    df["ship_after_order_days"] = (df["ship_date"] - df["order_date"]).dt.days
 
-    if "num_shipments" in fact_po.columns:
-        fact_po["num_shipments"] = fact_po["num_shipments"].fillna(0).astype("int64")
+    df = df.merge(
+        suppliers[
+            [
+                "supplier_id",
+                "region",
+                "country",
+                "primary_vendor",
+                "on_time_performance",
+                "iso_certified",
+            ]
+        ].rename(
+            columns={"region": "supplier_region", "country": "supplier_country"}
+        ),
+        on="supplier_id",
+        how="left",
+    )
 
-    if "promised_date" in fact_po.columns and "order_date" in fact_po.columns:
-        fact_po["promised_lead_time_days"] = (
-            fact_po["promised_date"] - fact_po["order_date"]
-        ).dt.days
+    df = df.merge(
+        sites.add_prefix("dest_"),
+        left_on="dest_site_id",
+        right_on="dest_site_id",
+        how="left",
+    )
 
-    if "last_receipt_date" in fact_po.columns and "order_date" in fact_po.columns:
-        fact_po["actual_lead_time_days"] = (
-            fact_po["last_receipt_date"] - fact_po["order_date"]
-        ).dt.days
+    df = df.merge(
+        skus,
+        on="sku_id",
+        how="left",
+    )
 
-    if "actual_lead_time_days" in fact_po.columns and "promised_lead_time_days" in fact_po.columns:
-        fact_po["lead_time_delta_days"] = (
-            fact_po["actual_lead_time_days"] - fact_po["promised_lead_time_days"]
-        )
-
-    if "order_qty" in fact_po.columns and "total_shipped_qty" in fact_po.columns:
-        fact_po["po_fully_delivered_flag"] = (
-            fact_po["total_shipped_qty"] >= fact_po["order_qty"]
-        )
-
-    fact_po["po_late_flag"] = False
-    if (
-        "last_receipt_date" in fact_po.columns
-        and "promised_date" in fact_po.columns
-    ):
-        mask_has_receipt = fact_po["last_receipt_date"].notna()
-        fact_po.loc[
-            mask_has_receipt
-            & (fact_po["last_receipt_date"] > fact_po["promised_date"]),
-            "po_late_flag",
-        ] = True
-
-    return fact_po
+    return df
 
 
+# TODO: remove
 def build_core_fact_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Convenience function:
       - loads raw tables
       - builds fact_shipment
-      - builds fact_purchase_order
     """
-    purchase_orders = load_purchase_orders()
-    shipments = load_shipments()
-    transit_events = load_transit_events()
-    sites = load_sites()
+    dfs = load_all()
 
-    fact_ship = build_fact_shipment(
-        purchase_orders=purchase_orders,
-        shipments=shipments,
-        transit_events=transit_events,
-        sites=sites,
+    fact_shipment = build_fact_shipment(
+        shipments=dfs["shipments"],
+        transit_events=dfs["transit_events"],
+        purchase_orders=dfs["purchase_orders"],
+        suppliers=dfs["suppliers"],
+        sites=dfs["sites"],
+        skus=dfs["skus"],
     )
 
-    fact_po = build_fact_purchase_order(
-        purchase_orders=purchase_orders,
-        fact_shipment=fact_ship,
-    )
-
-    return fact_po, fact_ship
+    return fact_shipment
 
 
 if __name__ == "__main__":
-    fact_po, fact_ship = build_core_fact_tables()
-    print("fact_shipment shape:", fact_ship.shape)
-    print("fact_purchase_order shape:", fact_po.shape)
-    print(fact_ship.head())
-    print(fact_po.head())
+    fact_shipment = build_core_fact_tables()
+    print("fact_shipment shape:", fact_shipment.shape)
+    print(fact_shipment.head())

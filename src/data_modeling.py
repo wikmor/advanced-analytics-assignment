@@ -167,14 +167,6 @@ def build_fact_shipment(
     if "num_transit_events" in fact_ship.columns:
         fact_ship["num_transit_events"] = fact_ship["num_transit_events"].fillna(0)
 
-    fact_ship["label_known_flag"] = fact_ship["status"].isin(
-        ["Delivered", "Delayed", "Lost"]
-    )
-
-    fact_ship["delayed_flag_status"] = fact_ship["status"].isin(
-        ["Delayed", "Lost"]
-    ).astype("int8")
-
     return fact_ship
 
 

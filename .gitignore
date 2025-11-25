@@ -21,8 +21,3 @@ data/*.parquet
 
 # Model files
 models/*.pkl
-models/catboost_delay_features.csv
-models/catboost_delay_model.cbm
-
-# CatBoost
-notebooks/catboost_info/

@@ -5,7 +5,57 @@ from .data_ingestion import (
     load_shipments,
     load_transit_events,
     load_sites,
+    load_rma_returns,
 )
+
+
+def add_month_column(df_rma: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add 'month' column to RMA returns DataFrame for easier time-based analysis.
+    """
+    df_rma = df_rma.copy()
+    df_rma["month"] = df_rma["rma_date"].dt.to_period("M")
+    return df_rma
+
+
+def build_site_month_counts(df_rma_with_month: pd.DataFrame) -> pd.DataFrame:
+    counts = (
+        df_rma_with_month.groupby(["site_id", "month"])
+        .size()
+        .reset_index(name="rma_count")
+    )
+    
+    min_month = df_rma_with_month["month"].min()
+    max_month = df_rma_with_month["month"].max()
+    all_months = pd.period_range(start=min_month, end=max_month, freq="M")
+    all_sites = df_rma_with_month["site_id"].unique()
+
+    full_index = pd.MultiIndex.from_product(
+        [all_sites, all_months],
+        names=["site_id", "month"],
+    )
+
+    site_month = (
+        counts.set_index(["site_id", "month"])
+        .reindex(full_index, fill_value=0)
+        .reset_index()
+    )
+
+    return site_month
+
+
+def add_baseline_and_zscores(site_month: pd.DataFrame) -> pd.DataFrame:
+    stats = (
+        site_month.groupby("site_id")["rma_count"]
+        .agg(mean_site="mean", std_site="std")
+        .reset_index()
+    )
+    site_month = site_month.merge(stats, on="site_id", how="left")
+
+    std = site_month["std_site"].replace(0, pd.NA)
+    site_month["z_score"] = (site_month["rma_count"] - site_month["mean_site"]) / std
+
+    return site_month
 
 
 def build_fact_shipment(

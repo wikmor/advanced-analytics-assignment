@@ -21,3 +21,6 @@ data/*.parquet
 
 # Model files
 models/*.pkl
+
+# Outputs
+outputs/*

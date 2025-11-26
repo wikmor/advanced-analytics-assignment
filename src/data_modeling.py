@@ -90,8 +90,6 @@ def build_sku_historical_features(rma_returns: pd.DataFrame) -> pd.DataFrame:
     Returns:
         DataFrame: SKU historical features
     """
-    rma_returns['rma_date'] = pd.to_datetime(rma_returns['rma_date'])
-
     sku_history = rma_returns.groupby('sku_id').agg({
         'under_warranty': ['mean', 'sum', 'count'],
         'rma_date': ['min', 'max']
@@ -223,8 +221,6 @@ def build_fact_warranty_return() -> pd.DataFrame:
 
     dfs = load_all()
     rma_returns = dfs['rma_returns'].copy()
-
-    rma_returns['rma_date'] = pd.to_datetime(rma_returns['rma_date'])  # TODO: useless?
 
     dim_sku = build_dim_sku()
     dim_site = build_dim_site()
@@ -359,56 +355,115 @@ def prepare_for_modeling(fact_table: pd.DataFrame) -> tuple[pd.DataFrame, str]:
 
 
 # ============================================================================
-# RMA SPIKE DETECTION - TODO
+# RMA SPIKE DETECTION - Site-Month Aggregated Fact Table
 # ============================================================================
 
-def add_month_column(df_rma: pd.DataFrame) -> pd.DataFrame:
+def build_fact_rma_spike_detection(
+    include_site_metadata: bool = True,
+    include_product_metadata: bool = False
+) -> pd.DataFrame:
     """
-    Add 'month' column to RMA returns DataFrame for easier time-based analysis.
+    Build fact table optimized for RMA spike detection at site-month grain.
+
+    This is a separate fact table from fact_warranty_return because:
+    - Different granularity: aggregated (site-month) vs. row-level (individual returns)
+    - Different purpose: anomaly detection vs. supervised ML prediction
+    - Different consumers: spike detection algorithm vs. warranty prediction model
+
+    Following dimensional modeling best practices: separate fact tables
+    for different business processes and grain levels.
+
+    Parameters
+    ----------
+    include_site_metadata : bool
+        Whether to enrich with site dimension (region, type, etc.)
+    include_product_metadata : bool
+        Whether to include product-level aggregations (vendor mix, categories)
+
+    Returns
+    -------
+    pd.DataFrame
+        Fact table with columns:
+        - site_id, month: Grain identifiers
+        - rma_count: Measure (number of returns)
+        - mean_site, std_site: Site baseline statistics
+        - z_score: Anomaly detection metric
+        - [Optional] site metadata: region, country, site_type, operator
+        - [Optional] product metadata: top_vendor, top_category, vendor_count
     """
-    df_rma = df_rma.copy()
-    df_rma["month"] = df_rma["rma_date"].dt.to_period("M")
-    return df_rma
+    dfs = load_all()
+    rma_returns = dfs['rma_returns'].copy()
 
+    rma_returns['month'] = rma_returns['rma_date'].dt.to_period('M')
 
-def build_site_month_counts(df_rma_with_month: pd.DataFrame) -> pd.DataFrame:
-    counts = (
-        df_rma_with_month.groupby(["site_id", "month"])
+    site_month_counts = (
+        rma_returns.groupby(['site_id', 'month'])
         .size()
-        .reset_index(name="rma_count")
+        .reset_index(name='rma_count')
     )
-    
-    min_month = df_rma_with_month["month"].min()
-    max_month = df_rma_with_month["month"].max()
-    all_months = pd.period_range(start=min_month, end=max_month, freq="M")
-    all_sites = df_rma_with_month["site_id"].unique()
+
+    # Create complete site-month combinations (including zeros)
+    min_month = rma_returns['month'].min()
+    max_month = rma_returns['month'].max()
+    all_months = pd.period_range(start=min_month, end=max_month, freq='M')
+    all_sites = rma_returns['site_id'].unique()
 
     full_index = pd.MultiIndex.from_product(
         [all_sites, all_months],
-        names=["site_id", "month"],
+        names=['site_id', 'month']
     )
 
-    site_month = (
-        counts.set_index(["site_id", "month"])
+    fact_spike = (
+        site_month_counts
+        .set_index(['site_id', 'month'])
         .reindex(full_index, fill_value=0)
         .reset_index()
     )
 
-    return site_month
-
-
-def add_baseline_and_zscores(site_month: pd.DataFrame) -> pd.DataFrame:
-    stats = (
-        site_month.groupby("site_id")["rma_count"]
-        .agg(mean_site="mean", std_site="std")
+    # Calculate baseline statistics per site (for z-score calculation)
+    site_baseline = (
+        fact_spike.groupby('site_id')['rma_count']
+        .agg(mean_site='mean', std_site='std')
         .reset_index()
     )
-    site_month = site_month.merge(stats, on="site_id", how="left")
 
-    std = site_month["std_site"].replace(0, pd.NA)
-    site_month["z_score"] = (site_month["rma_count"] - site_month["mean_site"]) / std
+    fact_spike = fact_spike.merge(site_baseline, on='site_id', how='left')
 
-    return site_month
+    # Calculate z-scores (handling zero standard deviation)
+    std_safe = fact_spike['std_site'].replace(0, np.nan)
+    fact_spike['z_score'] = (
+        (fact_spike['rma_count'] - fact_spike['mean_site']) / std_safe
+    )
+
+    # Enrich with site dimension
+    if include_site_metadata:
+        sites = dfs['sites'][['site_id', 'region', 'country', 'site_type', 'operator']].copy()
+        fact_spike = fact_spike.merge(sites, on='site_id', how='left')
+
+    # Add product-level aggregations for root cause analysis
+    if include_product_metadata:
+        skus = dfs['skus']
+        rma_with_product = rma_returns.merge(
+            skus[['sku_id', 'vendor', 'category']],
+            on='sku_id',
+            how='left'
+        )
+
+        # Aggregate vendor/category info per site-month
+        product_agg = rma_with_product.groupby(['site_id', 'month']).agg(
+            top_vendor=('vendor', lambda x: x.mode()[0] if len(x.mode()) > 0 else None),
+            top_category=('category', lambda x: x.mode()[0] if len(x.mode()) > 0 else None),
+            vendor_count=('vendor', 'nunique'),
+            category_count=('category', 'nunique')
+        ).reset_index()
+
+        fact_spike = fact_spike.merge(
+            product_agg,
+            on=['site_id', 'month'],
+            how='left'
+        )
+
+    return fact_spike
 
 
 def build_fact_shipment(
@@ -497,28 +552,28 @@ def build_fact_shipment(
     return df
 
 
-# TODO: remove
-def build_core_fact_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    Convenience function:
-      - loads raw tables
-      - builds fact_shipment
-    """
-    dfs = load_all()
-
-    fact_shipment = build_fact_shipment(
-        shipments=dfs["shipments"],
-        transit_events=dfs["transit_events"],
-        purchase_orders=dfs["purchase_orders"],
-        suppliers=dfs["suppliers"],
-        sites=dfs["sites"],
-        skus=dfs["skus"],
-    )
-
-    return fact_shipment
-
-
 if __name__ == "__main__":
-    fact_shipment = build_core_fact_tables()
-    print("fact_shipment shape:", fact_shipment.shape)
-    print(fact_shipment.head())
+    # Test warranty prediction fact table
+    print("=" * 60)
+    print("Building fact_warranty_return (row-level, for ML)...")
+    print("=" * 60)
+    fact_warranty = build_fact_warranty_return()
+    print(f"Shape: {fact_warranty.shape}")
+    print(f"Grain: One row per RMA return")
+    print(f"Purpose: Supervised ML warranty prediction")
+    print("\nSample:")
+    print(fact_warranty[['site_id', 'sku_id', 'rma_date', 'under_warranty']].head(3))
+
+    # Test spike detection fact table
+    print("\n" + "=" * 60)
+    print("Building fact_rma_spike_detection (aggregated, for anomaly detection)...")
+    print("=" * 60)
+    fact_spike = build_fact_rma_spike_detection(
+        include_site_metadata=True,
+        include_product_metadata=True
+    )
+    print(f"Shape: {fact_spike.shape}")
+    print(f"Grain: One row per site-month combination")
+    print(f"Purpose: Statistical anomaly detection")
+    print("\nSample:")
+    print(fact_spike[['site_id', 'month', 'rma_count', 'z_score', 'region']].head(3))

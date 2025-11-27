@@ -116,112 +116,11 @@ streamlit run quality_dashboard.py
 ### Source Data Model (OLTP)
 This represents the complete structure of the source transactional data model.
 
-```mermaid
-erDiagram
+<div align="center">
 
-    PURCHASE_ORDERS {
-        string po_id PK
-        string supplier_id FK
-        string sku_id FK
-        int order_qty
-        float unit_price_usd
-        date order_date
-        date promised_date
-        string region
-        string country
-        string status
-    }
+![Operational Data Model](diagrams/oltp.png)
 
-    SHIPMENTS {
-        string shipment_id PK
-        string po_id FK
-        int ship_qty
-        string mode
-        string incoterm
-        string origin_country
-        string dest_site_id FK
-        date ship_date
-        date eta_date
-        string status
-    }
-
-    TRANSIT_EVENTS {
-        string shipment_id FK
-        datetime event_ts
-        string location_type
-        string event_status
-    }
-
-    SUPPLIERS {
-        string supplier_id PK
-        string region
-        string country
-        string primary_vendor
-        float on_time_performance
-        bool iso_certified
-    }
-
-    SKUS {
-        string sku_id PK
-        string vendor
-        string category
-        string technology
-        float unit_weight_kg
-        float unit_volume_m3
-        float std_cost_usd
-        int supplier_nominal_lead_time_days
-    }
-
-    SITES {
-        string site_id PK
-        string region
-        string country
-        string site_type
-        string operator
-        float latitude
-        float longitude
-    }
-
-    INVENTORY_SNAPSHOTS {
-        string site_id FK
-        string sku_id FK
-        date snapshot_date
-        int on_hand_qty
-        int allocated_qty
-        int in_transit_qty
-    }
-
-    DEPLOYMENTS {
-        string project_id PK
-        string site_id FK
-        string operator
-        string sku_id FK
-        string phase
-        date planned_date
-        date actual_date
-    }
-
-    RMA_RETURNS {
-        string rma_id PK
-        string sku_id FK
-        string site_id FK
-        string reason_code
-        date rma_date
-        bool under_warranty
-    }
-
-    SUPPLIERS ||--o{ PURCHASE_ORDERS : supplies
-    SKUS ||--o{ PURCHASE_ORDERS : contains
-    PURCHASE_ORDERS ||--o{ SHIPMENTS : fulfills
-    SHIPMENTS ||--o{ TRANSIT_EVENTS : tracked_by
-    SITES ||--o{ SHIPMENTS : destination
-    SITES ||--o{ INVENTORY_SNAPSHOTS : inventory
-    SITES ||--o{ DEPLOYMENTS : deployments
-    SITES ||--o{ RMA_RETURNS : rma
-    SKUS ||--o{ INVENTORY_SNAPSHOTS : inventory
-    SKUS ||--o{ DEPLOYMENTS : deployments
-    SKUS ||--o{ RMA_RETURNS : rma
-```
+</div>
 
 ### Analytic Data Models (OLAP)
 This represents the star schema designed for SKU warranty return prediction.
@@ -230,83 +129,11 @@ This represents the star schema designed for SKU warranty return prediction.
 > `DIM_CALENDAR` is conceptual - I engineer calendar features directly in Python
 > (year, month, day of week, weekend flag, etc.) instead of maintaining a physical table.
 
-```mermaid
-erDiagram
-    FACT_WARRANTY_RETURN ||--o{ DIM_SKU : "sku_id"
-    FACT_WARRANTY_RETURN ||--o{ DIM_SITE : "site_id"
-    FACT_WARRANTY_RETURN ||--o{ DIM_VENDOR : "vendor"
-    FACT_WARRANTY_RETURN }o--|| DIM_CALENDAR : "rma_date"
-    
-    FACT_WARRANTY_RETURN {
-        string rma_id PK
-        string sku_id FK
-        string site_id FK
-        string vendor FK
-        date rma_date FK
-        boolean under_warranty "Target Variable"
-        string reason_code "DOA, Defective, Firmware"
-        float vendor_category_risk
-        float vendor_technology_risk
-        float sku_site_risk
-    }
-    
-    DIM_SKU {
-        string sku_id PK
-        string vendor
-        string category "RAN, Core, Fiber, Packet Core"
-        string technology "2G, 3G, 4G, 5G"
-        float unit_weight_kg
-        float unit_volume_m3
-        float std_cost_usd
-        int supplier_nominal_lead_time_days
-        boolean is_5g
-        boolean is_ran
-        boolean is_core
-        float cost_weight_ratio
-        float cost_volume_ratio
-        float weight_volume_density
-        float sku_warranty_rate "Historical"
-        int sku_total_rmas "Historical"
-        float sku_rma_frequency "Historical"
-        float sku_rma_velocity "Historical"
-    }
-    
-    DIM_SITE {
-        string site_id PK
-        string region "EMEA, APAC, Americas"
-        string country
-        string site_type "Cell Site, Data Center"
-        boolean is_urban
-        boolean is_remote
-        float site_warranty_rate "Historical"
-        int site_total_rmas "Historical"
-        string site_risk_level "Low, Medium, High"
-    }
-    
-    DIM_VENDOR {
-        string vendor PK
-        int total_skus
-        float avg_cost
-        float min_cost
-        float max_cost
-        string vendor_tier "Small, Medium, Large"
-        float vendor_warranty_rate "Aggregated"
-        int vendor_rma_count "Aggregated"
-    }
-    
-    DIM_CALENDAR {
-        date date PK
-        int year
-        int month
-        int quarter
-        int day_of_week "0-6, Monday=0"
-        int day_of_year "1-365"
-        int week_of_year "1-52"
-        boolean is_weekend
-        string month_name "January-December"
-        string quarter_name "Q1-Q4"
-    }
-```
+<div align="center">
+
+![Analytic Data Model](diagrams/olap.png)
+
+</div>
 
 ---
 

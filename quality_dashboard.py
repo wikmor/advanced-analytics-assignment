@@ -1013,6 +1013,7 @@ elif module == "🔧 Warranty Risk Intelligence":
                 site_type = st.selectbox("Site Type", options=['Cell Site', 'Data Center', 'Integration Center'])
             
             if st.button("Predict Warranty Risk", type="primary"):
+                # Calculate ratios (EDA confirmed no zeros in physical attributes)
                 input_data = pd.DataFrame({
                     'vendor': [vendor],
                     'category': [category],
@@ -1021,9 +1022,9 @@ elif module == "🔧 Warranty Risk Intelligence":
                     'unit_volume_m3': [unit_volume],
                     'std_cost_usd': [unit_cost],
                     'supplier_nominal_lead_time_days': [lead_time],
-                    'cost_weight_ratio': [unit_cost / (unit_weight + 0.1)],
-                    'cost_volume_ratio': [unit_cost / (unit_volume + 0.01)],
-                    'weight_volume_density': [unit_weight / (unit_volume + 0.01)],
+                    'cost_weight_ratio': [unit_cost / unit_weight],
+                    'cost_volume_ratio': [unit_cost / unit_volume],
+                    'weight_volume_density': [unit_weight / unit_volume],
                     'is_5g': [1 if '5G' in technology else 0],
                     'is_ran': [1 if category == 'RAN' else 0],
                     'is_core': [1 if category == 'Core' else 0],

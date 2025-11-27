@@ -1,22 +1,24 @@
 import pandas as pd
 import numpy as np
 
-from .data_ingestion import load_all
+from .data_ingestion import load_rma_returns, load_sites, load_skus
 
 
 # ============================================================================
 # WARRANTY RETURN PREDICTION - Star Schema & Feature Engineering
 # ============================================================================
 
-def build_dim_sku() -> pd.DataFrame:
+def build_dim_sku(skus: pd.DataFrame) -> pd.DataFrame:
     """
     Build SKU dimension with product attributes.
+
+    Args:
+        skus: SKUs dataframe
 
     Returns:
         DataFrame: dim_sku with comprehensive SKU metadata
     """
-    dfs = load_all()  # TODO: use load_skus directly?
-    skus = dfs['skus'].copy()
+    skus = skus.copy()
 
     # Add product categorization flags
     skus['is_5g'] = skus['technology'].str.contains('5G', case=False, na=False)
@@ -30,23 +32,25 @@ def build_dim_sku() -> pd.DataFrame:
         labels=['Low', 'Medium', 'High', 'Premium']
     )
 
-    # Physical product ratios TODO: skus['unit_weight_kg'] = skus['unit_weight_kg'].replace(0, np.nan)?
-    skus['cost_weight_ratio'] = skus['std_cost_usd'] / (skus['unit_weight_kg'] + 0.1)
-    skus['cost_volume_ratio'] = skus['std_cost_usd'] / (skus['unit_volume_m3'] + 0.01)
-    skus['weight_volume_density'] = skus['unit_weight_kg'] / (skus['unit_volume_m3'] + 0.01)
+    # Physical product ratios (EDA confirmed no zeros in physical attributes)
+    skus['cost_weight_ratio'] = skus['std_cost_usd'] / skus['unit_weight_kg']
+    skus['cost_volume_ratio'] = skus['std_cost_usd'] / skus['unit_volume_m3']
+    skus['weight_volume_density'] = skus['unit_weight_kg'] / skus['unit_volume_m3']
 
     return skus
 
 
-def build_dim_site() -> pd.DataFrame:
+def build_dim_site(sites: pd.DataFrame) -> pd.DataFrame:
     """
     Build site dimension with location attributes.
+
+    Args:
+        sites: Sites dataframe
 
     Returns:
         DataFrame: dim_site with site metadata
     """
-    dfs = load_all()
-    sites = dfs['sites'].copy()
+    sites = sites.copy()
 
     # Add site categorization flags
     sites['is_urban'] = sites['site_type'].isin(['Data Center', 'Integration Center'])
@@ -55,15 +59,16 @@ def build_dim_site() -> pd.DataFrame:
     return sites
 
 
-def build_dim_vendor() -> pd.DataFrame:
+def build_dim_vendor(skus: pd.DataFrame) -> pd.DataFrame:
     """
     Build vendor dimension from SKU vendor information.
+
+    Args:
+        skus: SKUs dataframe
 
     Returns:
         DataFrame: dim_vendor with vendor metadata
     """
-    dfs = load_all()
-    skus = dfs['skus']
 
     vendor_dim = skus.groupby('vendor').agg({
         'sku_id': 'count',
@@ -103,14 +108,19 @@ def build_sku_historical_features(rma_returns: pd.DataFrame) -> pd.DataFrame:
         sku_history['sku_last_rma'] - sku_history['sku_first_rma']
     ).dt.days
 
-    sku_history['sku_rma_frequency'] = (
-        sku_history['sku_total_rmas'] / (sku_history['sku_rma_span_days'] + 1)
+    # Frequency/velocity only meaningful for SKUs with multiple returns (span > 0)
+    # Single-return SKUs get NaN (insufficient history for rate calculation)
+    sku_history['sku_rma_frequency'] = np.where(
+        sku_history['sku_rma_span_days'] > 0,
+        sku_history['sku_total_rmas'] / sku_history['sku_rma_span_days'],
+        np.nan
     )
 
     # RMA velocity (returns per month)
-    sku_history['sku_rma_velocity'] = (
-        sku_history['sku_total_rmas'] /
-        ((sku_history['sku_rma_span_days'] + 1) / 30)
+    sku_history['sku_rma_velocity'] = np.where(
+        sku_history['sku_rma_span_days'] > 0,
+        sku_history['sku_total_rmas'] / (sku_history['sku_rma_span_days'] / 30),
+        np.nan
     )
 
     return sku_history.drop(['sku_first_rma', 'sku_last_rma'], axis=1)
@@ -218,19 +228,19 @@ def build_fact_warranty_return() -> pd.DataFrame:
     Returns:
         DataFrame: fact_warranty_return with all features for modeling
     """
+    rma_returns = load_rma_returns()
+    skus = load_skus()
+    sites = load_sites()
 
-    dfs = load_all()
-    rma_returns = dfs['rma_returns'].copy()
-
-    dim_sku = build_dim_sku()
-    dim_site = build_dim_site()
-    dim_vendor = build_dim_vendor()
+    dim_sku = build_dim_sku(skus)
+    dim_site = build_dim_site(sites)
+    dim_vendor = build_dim_vendor(skus)
 
     sku_history = build_sku_historical_features(rma_returns)
     site_history = build_site_historical_features(rma_returns)
     reason_features = build_reason_features(rma_returns)
     vendor_features, category_features, technology_features = build_vendor_category_features(
-        rma_returns, dim_sku
+        rma_returns, skus
     )
 
     fact = rma_returns.copy()
@@ -370,9 +380,6 @@ def build_fact_rma_spike_detection(
     - Different purpose: anomaly detection vs. supervised ML prediction
     - Different consumers: spike detection algorithm vs. warranty prediction model
 
-    Following dimensional modeling best practices: separate fact tables
-    for different business processes and grain levels.
-
     Parameters
     ----------
     include_site_metadata : bool
@@ -391,8 +398,7 @@ def build_fact_rma_spike_detection(
         - [Optional] site metadata: region, country, site_type, operator
         - [Optional] product metadata: top_vendor, top_category, vendor_count
     """
-    dfs = load_all()
-    rma_returns = dfs['rma_returns'].copy()
+    rma_returns = load_rma_returns()
 
     rma_returns['month'] = rma_returns['rma_date'].dt.to_period('M')
 
@@ -437,12 +443,12 @@ def build_fact_rma_spike_detection(
 
     # Enrich with site dimension
     if include_site_metadata:
-        sites = dfs['sites'][['site_id', 'region', 'country', 'site_type', 'operator']].copy()
+        sites = load_sites()[['site_id', 'region', 'country', 'site_type', 'operator']]
         fact_spike = fact_spike.merge(sites, on='site_id', how='left')
 
     # Add product-level aggregations for root cause analysis
     if include_product_metadata:
-        skus = dfs['skus']
+        skus = load_skus()
         rma_with_product = rma_returns.merge(
             skus[['sku_id', 'vendor', 'category']],
             on='sku_id',

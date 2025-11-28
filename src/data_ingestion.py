@@ -18,6 +18,12 @@ def _read_csv(filename: str, data_dir: Path = DATA_DIR, parse_dates: Optional[li
     return df
 
 
+def _to_numeric(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    for col in columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
+
+
 def load_deployments(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("deployments.csv", data_dir, parse_dates=["planned_date", "actual_date"])
     return df
@@ -25,17 +31,12 @@ def load_deployments(data_dir: Path = DATA_DIR) -> pd.DataFrame:
 
 def load_inventory_snapshots(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("inventory_snapshots.csv", data_dir, parse_dates=["snapshot_date"])
-    df["on_hand_qty"] = pd.to_numeric(df["on_hand_qty"], errors="coerce")
-    df["allocated_qty"] = pd.to_numeric(df["allocated_qty"], errors="coerce")
-    df["in_transit_qty"] = pd.to_numeric(df["in_transit_qty"], errors="coerce")
-    return df
+    return _to_numeric(df, ["on_hand_qty", "allocated_qty", "in_transit_qty"])
 
 
 def load_purchase_orders(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("purchase_orders.csv", data_dir, parse_dates=["order_date", "promised_date"])
-    df["order_qty"] = pd.to_numeric(df["order_qty"], errors="coerce")
-    df["unit_price_usd"] = pd.to_numeric(df["unit_price_usd"], errors="coerce")
-    return df
+    return _to_numeric(df, ["order_qty", "unit_price_usd"])
 
 
 def load_rma_returns(data_dir: Path = DATA_DIR) -> pd.DataFrame:
@@ -45,24 +46,17 @@ def load_rma_returns(data_dir: Path = DATA_DIR) -> pd.DataFrame:
 
 def load_shipments(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("shipments.csv", data_dir, parse_dates=["ship_date", "eta_date"])
-    df["ship_qty"] = pd.to_numeric(df["ship_qty"], errors="coerce")
-    return df
+    return _to_numeric(df, ["ship_qty"])
 
 
 def load_sites(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("sites.csv", data_dir)
-    df["latitude"] = pd.to_numeric(df["latitude"], errors="coerce")
-    df["longitude"] = pd.to_numeric(df["longitude"], errors="coerce")
-    return df
+    return _to_numeric(df, ["latitude", "longitude"])
 
 
 def load_skus(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     df = _read_csv("skus.csv", data_dir)
-    df["unit_weight_kg"] = pd.to_numeric(df["unit_weight_kg"], errors="coerce")
-    df["unit_volume_m3"] = pd.to_numeric(df["unit_volume_m3"], errors="coerce")
-    df["std_cost_usd"] = pd.to_numeric(df["std_cost_usd"], errors="coerce")
-    df["supplier_nominal_lead_time_days"] = pd.to_numeric(df["supplier_nominal_lead_time_days"], errors="coerce")
-    return df
+    return _to_numeric(df, ["unit_weight_kg", "unit_volume_m3", "std_cost_usd", "supplier_nominal_lead_time_days"])
 
 
 def load_suppliers(data_dir: Path = DATA_DIR) -> pd.DataFrame:

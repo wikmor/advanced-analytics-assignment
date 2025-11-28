@@ -13,6 +13,29 @@ When presented with 7 problem statements, I chose to solve **two complementary p
 - Combining them provides confidence - if both methods flag the same site/SKU, it's a high-priority action
 - I could deliver a **unified dashboard** integrating both solutions
 
+### How These Solutions Complement Each Other
+
+**Different Detection Methods:**
+- **Spike Detection** (Unsupervised): Identifies **temporal anomalies** - "Site X has 5x more returns than usual this month"
+- **Warranty Prediction** (Supervised ML): Predicts **inherent product risk** - "SKU Y has 85% probability of being returned under warranty"
+
+**Complementary Signals:**
+When both methods flag the same site/SKU combination, confidence is highest:
+
+```
+Example: Site ST-00717 Investigation
+├─ Spike Detection - "50 RMAs this month (5x normal)"
+├─ Warranty Model - "Top SKU at site has 85% warranty probability (Huawei 5G RAN)"
+└─ Combined Insight - "Spike driven by high-risk equipment we predicted as problematic"
+   Action: Halt Huawei deployments, implement enhanced QC
+```
+
+**Real-World Scenarios:**
+1. **Validation**: Spike detection finds problem - Warranty model confirms high-risk SKUs present
+2. **Root Cause**: Spike detection shows WHERE - Warranty model explains WHY (vendor/category patterns)
+3. **Prevention**: Warranty model identifies risky SKUs - Spike detection monitors if deployment causes actual spikes
+4. **Prioritization**: Spike detection finds 12 sites - Warranty model reveals 8 have high-risk SKUs - Focus there first
+
 I also investigated **Shipment Delay Prediction** but discovered critical data quality issues (shipment ID reuse, distribution shift). Rather than force a solution with unreliable data, I documented my investigation and focused on problems where the data was more reliable.
 
 ---

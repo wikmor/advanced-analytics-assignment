@@ -289,27 +289,3 @@ def compare_models(X_train: pd.DataFrame, y_train: pd.Series,
     print('='*60)
     
     return results, best_model_name
-
-
-if __name__ == "__main__":
-    from data_modeling import build_fact_warranty_return, prepare_for_modeling
-    
-    print("Testing warranty prediction pipeline...\n")
-    
-    fact = build_fact_warranty_return()
-    df_model, target = prepare_for_modeling(fact)
-    
-    X = df_model.drop(target, axis=1)
-    y = df_model[target]
-    
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
-    )
-    
-    predictor = WarrantyPredictor(model_type='random_forest')
-    predictor.train(X_train, y_train)
-    metrics = predictor.evaluate(X_test, y_test)
-    
-    print(f"\nTest Metrics:")
-    print(f"  ROC-AUC: {metrics['roc_auc']:.4f}")
-    print(f"  Accuracy: {metrics['accuracy']:.4f}")

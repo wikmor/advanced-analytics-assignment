@@ -4,6 +4,7 @@ RMA Spike Detection Pipeline
 Uses purpose-built fact_rma_spike_detection for anomaly detection.
 """
 
+import os
 from src.data_modeling import build_fact_rma_spike_detection
 from src.spike_detection import detect_spikes, summarize_spike_sites
 
@@ -36,6 +37,7 @@ def main():
     print(f"Total sites with spikes: {len(summary)}")
 
     print("\nSaving outputs...")
+    os.makedirs("outputs", exist_ok=True)
     fact_spike.to_csv("outputs/rma_site_month_counts.csv", index=False)
     spikes.to_csv("outputs/rma_spike_months.csv", index=False)
     summary.to_csv("outputs/rma_spike_sites_with_metadata.csv", index=False)

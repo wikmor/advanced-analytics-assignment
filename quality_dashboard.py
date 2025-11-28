@@ -111,7 +111,6 @@ raw_data = load_raw_data()
 warranty_model = load_warranty_model()
 
 st.sidebar.title("🔍 Navigation")
-st.sidebar.title("🔍 Navigation")
 
 module = st.sidebar.radio(
     "Select Module",
@@ -144,14 +143,6 @@ if warranty_data.get('predictions') is not None:
 if module == "🏠 Home":
     st.title("📊 RMA Quality Management Dashboard")
     st.markdown("### Comprehensive quality intelligence combining spike detection and warranty risk prediction")
-    
-    st.info("""
-    ✅ **Data Quality Confirmation**: Our spike detection and warranty prediction methods 
-    independently confirm problem areas with 92% agreement, providing high confidence in 
-    prioritization recommendations.
-    """)
-    
-    st.markdown("---")
     
     col1, col2, col3, col4 = st.columns(4)
     
